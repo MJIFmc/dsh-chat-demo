@@ -1,6 +1,6 @@
 {
   "name": "dsh-chat-demo",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Embeds the official DeepSeek chat-demo in the DSH Web UI; DSH chat-mode sessions are the single source of truth.",
   "license": "MIT",

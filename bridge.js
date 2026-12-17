@@ -255,6 +255,16 @@ const convertSession = (header, events, title) => {
   }
 }
 
+/** DSH hide-list for archived sessions (global across workspaces). */
+const archivedSessionIds = (ctx) => {
+  try {
+    const ids = ctx.get('workspaceRegistry')?.archivedSessionIds
+    return new Set(Array.isArray(ids) ? ids : [])
+  } catch {
+    return new Set()
+  }
+}
+
 const readSessionSnapshot = async (ctx, sessionId) => {
   const query = ctx.get('sessionQuery')
   if (query === undefined) {
@@ -367,6 +377,7 @@ const selectModelForNewSession = async (ctx, sessionId, modelId, thinking) => {
 const listSessions = async (ctx, req, res) => {
   const controller = ctx.get('sessionController')
   const query = ctx.get('sessionQuery')
+  const archived = archivedSessionIds(ctx)
   const signal = AbortSignal.timeout(30000)
   let summaries = []
   let listLoaded = false
@@ -413,6 +424,9 @@ const listSessions = async (ctx, req, res) => {
       if (item.origin !== undefined || item.parentSessionId !== undefined) {
         return false
       }
+      if (archived.has(item.sessionId)) {
+        return false // archived DSH sessions are hidden from grouping surfaces
+      }
       return true
     })
     .map((item) => ({
@@ -436,6 +450,10 @@ const getSession = async (ctx, res, sessionId) => {
     throw error
   }
   const { session: header, events } = snapshot
+  if (archivedSessionIds(ctx).has(sessionId)) {
+    sendError(res, 404, `session ${sessionId} is archived`)
+    return
+  }
   if (!isChatSession(header, events)) {
     sendError(res, 404, `session ${sessionId} is not a chat session`)
     return
@@ -554,6 +572,10 @@ const promptSession = async (ctx, req, res, sessionId) => {
     }
   }
   let exists = before !== null
+  if (exists && archivedSessionIds(ctx).has(sessionId)) {
+    sendError(res, 409, 'session is archived')
+    return
+  }
   let created = false
   if (!exists) {
     try {

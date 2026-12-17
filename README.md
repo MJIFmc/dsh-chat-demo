@@ -15,7 +15,7 @@ Embeds the official [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-dem
   - The conversation list is DSH's top-level sessions whose agent preset is `chat`.
   - Opening a conversation reads the DSH Session log and maps it to chat-demo's view: human user messages, assistant reasoning/text, and image/file attachments. `latest-reminder` and other injected user-role messages are filtered out.
   - Sending a message calls DSH `session/prompt` and streams the reply from DSH `session/follow`. Stop cancels that DSH turn (only if this bridge request started it).
-  - Rename calls DSH `session/rename`; deleting a conversation archives it through the DSH workspace registry.
+  - Rename calls DSH `session/rename`; deleting a conversation archives it through the DSH workspace registry. Archived DSH sessions are hidden from the list (matching the DSH grouping surfaces), and an active chat-demo session is cleared when it is archived elsewhere.
   - DSH-originated images/files are served through the bridge from DSH attachment storage.
   - New conversations are created with agent preset `chat`. When the panel is opened from a DSH session, the new conversation is placed in that session's workspace; the iframe passes the host session id, and a new page opened from the panel carries it too.
   - Opening the panel from a DSH chat session auto-selects that same session in chat-demo.

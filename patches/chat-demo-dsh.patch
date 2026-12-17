@@ -746,7 +746,7 @@ index 85322eb..2406985 100644
      if (reminder && reminder !== previousReminder) {
        messages.push({ role: 'latest_reminder', content: reminder })
 diff --git a/src/services/chat/store.ts b/src/services/chat/store.ts
-index 4e37a75..daf6eae 100644
+index 4e37a75..9077ff5 100644
 --- a/src/services/chat/store.ts
 +++ b/src/services/chat/store.ts
 @@ -12,6 +12,8 @@ import {
@@ -976,7 +976,7 @@ index 4e37a75..daf6eae 100644
            },
            controller.signal
          )
-@@ -1117,3 +1188,125 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
+@@ -1117,3 +1188,133 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
      persist(sessionId)
    }
  }
@@ -1008,6 +1008,14 @@ index 4e37a75..daf6eae 100644
 +    }
 +    set({ sessions: sortSessions(merged) })
 +    const activeId = get().activeId
++    if (
++      activeId !== null &&
++      !getStreamController(activeId) &&
++      !merged.some((summary) => summary.id === activeId)
++    ) {
++      // The active DSH session was archived/deleted from another surface.
++      set({ activeId: null })
++    }
 +    if (activeId !== null && !getStreamController(activeId)) {
 +      const summary = summaries.find((session) => session.id === activeId)
 +      const cached = getSession(activeId)
