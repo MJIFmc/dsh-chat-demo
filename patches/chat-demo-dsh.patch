@@ -13,75 +13,340 @@ index b236b4d..b99c7b6 100644
 +    apiOrigin: process.env.CHAT_DEMO_API_ORIGIN,
 +  })
 +)
+diff --git a/src/app/App.tsx b/src/app/App.tsx
+index d204c0f..3dfab4b 100644
+--- a/src/app/App.tsx
++++ b/src/app/App.tsx
+@@ -5,10 +5,12 @@ import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport
+ import {
+   bindChatPersistence,
+   initChat,
++  refreshDshSessions,
+   retrySaveSessions,
+   selectSession,
+   useChatStore,
+ } from '../services/chat/store.js'
++import { useDshConfig } from '../services/dshConfig.js'
+ import { SearchPanel } from '../components/search/SearchPanel.js'
+ import { closeSearchPanel } from '../components/search/searchPanelState.js'
+ import { SessionView } from '../components/session/SessionView.js'
+@@ -49,6 +51,7 @@ export const App = () => {
+     state.activeId === null ? false : Object.hasOwn(state.streaming, state.activeId)
+   )
+   const activeId = useChatStore((state) => state.activeId)
++  const dshBackend = useDshConfig((state) => state.sessionBackend === 'dsh')
+ 
+   usePreventPageScroll(isMobile)
+ 
+@@ -73,6 +76,27 @@ export const App = () => {
+     ensureApiKey()
+   }, [])
+ 
++  // DSH 模式下定期与 DSH 会话仓库同步（DSH UI 里的改动也会出现在这里）
++  useEffect(() => {
++    if (!dshBackend) {
++      return
++    }
++    const tick = () => {
++      if (!document.hidden) {
++        void refreshDshSessions()
++      }
++    }
++    void refreshDshSessions()
++    const timer = setInterval(tick, 5000)
++    window.addEventListener('focus', tick)
++    document.addEventListener('visibilitychange', tick)
++    return () => {
++      clearInterval(timer)
++      window.removeEventListener('focus', tick)
++      document.removeEventListener('visibilitychange', tick)
++    }
++  }, [dshBackend])
++
+   return (
+     <>
+       <div ref={frameRef} className={styles.frame}>
 diff --git a/src/components/chatInput/ChatInput.tsx b/src/components/chatInput/ChatInput.tsx
-index 7a66a71..a9b2ee5 100644
+index 7a66a71..e6bb03e 100644
 --- a/src/components/chatInput/ChatInput.tsx
 +++ b/src/components/chatInput/ChatInput.tsx
 @@ -9,6 +9,7 @@ import {
  } from '../base/icons.js'
  import { setSearch, setThinking, useSettings } from '../../services/settings.js'
  import { useIsMobile } from '../../app/viewport.js'
-+import { modelFeatures } from '../../services/dshConfig.js'
++import { modelFeatures, useDshConfig } from '../../services/dshConfig.js'
  import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
  import {
    addDraftFiles,
-@@ -53,6 +54,8 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
+@@ -42,6 +43,7 @@ export const ChatInput = memo(function ChatInput({ sessionId }: { sessionId: str
+ 
+ const Input = ({ sessionId }: { sessionId: string | null }) => {
+   const t = useTranslate()
++  const dshBackend = useDshConfig((state) => state.sessionBackend === 'dsh')
+   const draft = useDrafts((state) => state.drafts.get(sessionId) ?? EMPTY_DRAFT)
+   const { text, attachments } = draft
+   const setText = (value: string) => setDraftText(sessionId, value)
+@@ -53,6 +55,9 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
    const importingHistory = useChatStore((state) => state.importingHistory)
    const isMobile = useIsMobile()
    const search = useSettings((state) => state.search)
 +  const model = useSettings((state) => state.model)
 +  const features = modelFeatures(model)
++  const searchSupported = !dshBackend && features.serverTools
    const fileInputRef = useRef<HTMLInputElement>(null)
    const textareaRef = useRef<HTMLTextAreaElement>(null)
    const togglesRef = useRef<HTMLDivElement>(null)
-@@ -74,10 +77,21 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
+@@ -74,8 +79,19 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
      return () => observer.disconnect()
    }, [t])
  
-+  // 当前模型不支持服务端工具时，联网搜索开关保持关闭并置灰
++  // 当前模型不支持服务端工具时，联网搜索开关保持关闭并置灰（DSH 模式下该开关由 DSH 预设决定）
 +  useEffect(() => {
-+    if (!features.serverTools && search) {
++    if (!dshBackend && !features.serverTools && search) {
 +      setSearch(false)
 +    }
-+  }, [features.serverTools, search])
++  }, [dshBackend, features.serverTools, search])
 +
    const acceptFiles = (files: File[]) => {
-     if (files.length === 0 || useChatStore.getState().importingHistory || !ensureApiKey()) {
-       return
-     }
-+    if (!features.image) {
-+      showToast({ key: 'modelImageUnsupported', type: 'error' })
+-    if (files.length === 0 || useChatStore.getState().importingHistory || !ensureApiKey()) {
++    if (dshBackend || files.length === 0 || useChatStore.getState().importingHistory || !ensureApiKey()) {
 +      return
 +    }
++    if (!features.image) {
++      showToast({ key: 'modelImageUnsupported', type: 'error' })
+       return
+     }
      const error = addDraftFiles(sessionId, files, useSettings.getState().apiKey ?? '')
-     if (error) {
-       showToast(error)
-@@ -214,13 +228,19 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
+@@ -99,7 +115,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
+     },
+     [sessionId]
+   )
+-  const dragging = useFileDrop(acceptFiles)
++  const dragging = useFileDrop(dshBackend ? () => {} : acceptFiles)
+ 
+   /** 转写结果插入到光标处，并把光标移到插入内容之后 */
+   const voice = useVoiceInput((transcript) => {
+@@ -161,7 +177,9 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
+         }
+       }}
+     >
+-      <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
++      {dshBackend ? null : (
++        <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
++      )}
+       <div className={styles.textareaWrapper}>
+         <textarea
+           ref={textareaRef}
+@@ -200,8 +218,9 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
+         </div>
+       </div>
+       <div className={styles.functionRow}>
+-        {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方 */}
+-        <div ref={togglesRef} className={styles.toggles}>
++        {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方；DSH 模式下由 DSH 预设统一管理 */}
++        {dshBackend ? null : (
++          <div ref={togglesRef} className={styles.toggles}>
+           <Tooltip content={t('deactivatedThinkTooltip')}>
+             <button
+               type="button"
+@@ -214,19 +233,26 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
                <span className={styles.toggleLabel}>{t('thinkingSwitch')}</span>
              </button>
            </Tooltip>
 -          <Tooltip content={t('deactivatedSearchTooltip')}>
-+          <Tooltip content={features.serverTools ? t('deactivatedSearchTooltip') : t('modelSearchUnsupported')}>
++          <Tooltip content={searchSupported ? t('deactivatedSearchTooltip') : t('modelSearchUnsupported')}>
              <button
                type="button"
 -              className={clsx(styles.toggle, search && styles.selected)}
-+              className={clsx(styles.toggle, search && features.serverTools && styles.selected)}
++              className={clsx(styles.toggle, search && searchSupported && styles.selected)}
                aria-label={t('search')}
 -              aria-pressed={search}
 -              onClick={() => setSearch(!search)}
-+              aria-pressed={search && features.serverTools}
-+              aria-disabled={!features.serverTools}
-+              style={features.serverTools ? undefined : { opacity: 0.45, cursor: 'not-allowed' }}
++              aria-pressed={search && searchSupported}
++              aria-disabled={!searchSupported}
++              style={searchSupported ? undefined : { opacity: 0.45, cursor: 'not-allowed' }}
 +              onClick={() => {
-+                if (features.serverTools) {
++                if (searchSupported) {
 +                  setSearch(!search)
 +                }
 +              }}
              >
                <IconGlobeLanguageOutline14 />
                <span className={styles.toggleLabel}>{t('search')}</span>
+             </button>
+           </Tooltip>
+-        </div>
++          </div>
++        )}
+         <div className={styles.right}>
+           <VoiceButton
+             status={voice.status}
+@@ -241,25 +267,29 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
+               }
+             }}
+           />
+-          <IconButton
+-            size="m"
+-            tone="primary"
+-            icon={<IconPaperclipOutline16 />}
+-            tooltip={t('uploadFile')}
+-            disabled={importingHistory}
+-            onClick={() => ensureApiKey() && fileInputRef.current?.click()}
+-          />
+-          <input
+-            ref={fileInputRef}
+-            type="file"
+-            multiple
+-            hidden
+-            accept={ACCEPT}
+-            onChange={(event) => {
+-              acceptFiles(Array.from(event.target.files ?? []))
+-              event.target.value = ''
+-            }}
+-          />
++          {dshBackend ? null : (
++            <>
++              <IconButton
++                size="m"
++                tone="primary"
++                icon={<IconPaperclipOutline16 />}
++                tooltip={t('uploadFile')}
++                disabled={importingHistory}
++                onClick={() => ensureApiKey() && fileInputRef.current?.click()}
++              />
++              <input
++                ref={fileInputRef}
++                type="file"
++                multiple
++                hidden
++                accept={ACCEPT}
++                onChange={(event) => {
++                  acceptFiles(Array.from(event.target.files ?? []))
++                  event.target.value = ''
++                }}
++              />
++            </>
++          )}
+           {streaming && sessionId ? (
+             <button
+               type="button"
+diff --git a/src/components/messages/AssistantMessage.tsx b/src/components/messages/AssistantMessage.tsx
+index cfeb9e0..c10a8aa 100644
+--- a/src/components/messages/AssistantMessage.tsx
++++ b/src/components/messages/AssistantMessage.tsx
+@@ -5,6 +5,7 @@ import { IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
+ import { describeReply } from '../../services/chat/describe.js'
+ import { canContinueReply } from '../../services/chat/reply.js'
+ import { continueReply, regenerateReply } from '../../services/chat/store.js'
++import { useDshConfig } from '../../services/dshConfig.js'
+ import { stopReadAloud } from '../../services/speech/readAloud.js'
+ import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
+ import { openSettings } from '../settings/settingsDialogState.js'
+@@ -44,6 +45,7 @@ export const AssistantMessage = memo(function AssistantMessage({
+   onSelectVersion: SelectMessageVersion
+ }) {
+   const t = useTranslate()
++  const dshBackend = useDshConfig((state) => state.sessionBackend === 'dsh')
+   const view = useReplyView(message, streaming)
+   const panelEntry = useSearchPanel((state) => state.entry)
+   const notice = streaming ? null : describeReply(message)
+@@ -140,24 +142,28 @@ export const AssistantMessage = memo(function AssistantMessage({
+       ) : null}
+       {streaming ? null : (
+         <div className={styles.bottom}>
+-          <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
++          {dshBackend ? null : (
++            <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
++          )}
+           <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
+             {copyText ? <CopyButton text={copyText} /> : null}
+             {responseText && !refused ? (
+               <ReadAloudButton messageId={message.id} text={responseText} />
+             ) : null}
+-            <IconButton
+-              icon={<IconRefreshOutline16 />}
+-              tooltip={t('regenerate')}
+-              tooltipPlacement="bottom"
+-              disabled={busy || refused}
+-              onClick={() => {
+-                stopReadAloud()
+-                regenerateReply(sessionId, message.id)
+-              }}
+-            />
++            {dshBackend ? null : (
++              <IconButton
++                icon={<IconRefreshOutline16 />}
++                tooltip={t('regenerate')}
++                tooltipPlacement="bottom"
++                disabled={busy || refused}
++                onClick={() => {
++                  stopReadAloud()
++                  regenerateReply(sessionId, message.id)
++                }}
++              />
++            )}
+           </div>
+-          {isLast && canContinueReply(message) ? (
++          {!dshBackend && isLast && canContinueReply(message) ? (
+             <Button
+               variant="outlined"
+               size="s"
+diff --git a/src/components/messages/UserMessage.tsx b/src/components/messages/UserMessage.tsx
+index 833f063..84e02cd 100644
+--- a/src/components/messages/UserMessage.tsx
++++ b/src/components/messages/UserMessage.tsx
+@@ -5,6 +5,7 @@ import { useIsMobile } from '../../app/viewport.js'
+ import { IconEditOutline16 } from '../base/icons.js'
+ import { getFileViewType, isImage } from '../../services/attachments.js'
+ import { editMessage, retryUpload } from '../../services/chat/store.js'
++import { useDshConfig } from '../../services/dshConfig.js'
+ import { stopReadAloud } from '../../services/speech/readAloud.js'
+ import type { UserMessage as UserMessageType } from '../../services/chat/types.js'
+ import { Button } from '../base/Button.js'
+@@ -40,6 +41,7 @@ export const UserMessage = memo(function UserMessage({
+   onSelectVersion: SelectMessageVersion
+ }) {
+   const t = useTranslate()
++  const dshBackend = useDshConfig((state) => state.sessionBackend === 'dsh')
+   const [editing, setEditing] = useState(false)
+   const [draft, setDraft] = useState(message.content)
+   const textareaRef = useRef<HTMLTextAreaElement>(null)
+@@ -118,18 +120,22 @@ export const UserMessage = memo(function UserMessage({
+           <div className={styles.bottom}>
+             <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
+               {message.content ? <CopyButton text={message.content} /> : null}
+-              <IconButton
+-                icon={<IconEditOutline16 />}
+-                tooltip={t('editMessage')}
+-                tooltipPlacement="bottom"
+-                disabled={busy}
+-                onClick={() => {
+-                  setDraft(message.content)
+-                  setEditing(true)
+-                }}
+-              />
++              {dshBackend ? null : (
++                <IconButton
++                  icon={<IconEditOutline16 />}
++                  tooltip={t('editMessage')}
++                  tooltipPlacement="bottom"
++                  disabled={busy}
++                  onClick={() => {
++                    setDraft(message.content)
++                    setEditing(true)
++                  }}
++                />
++              )}
+             </div>
+-            <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
++            {dshBackend ? null : (
++              <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
++            )}
+           </div>
+         </>
+       )}
 diff --git a/src/components/settings/SettingsDialog.tsx b/src/components/settings/SettingsDialog.tsx
-index 8032733..160e5e3 100644
+index 8032733..4eb6f32 100644
 --- a/src/components/settings/SettingsDialog.tsx
 +++ b/src/components/settings/SettingsDialog.tsx
 @@ -23,11 +23,13 @@ import {
@@ -98,32 +363,73 @@ index 8032733..160e5e3 100644
  import { useTranslate, type TranslationKey, type TranslationMessage } from '../../i18n/index.js'
  import { Button } from '../base/Button.js'
  import { Modal } from '../base/Modal.js'
-@@ -63,6 +65,7 @@ const SettingsContent = ({
+@@ -63,6 +65,8 @@ const SettingsContent = ({
  }) => {
    const t = useTranslate()
    const isMobile = useIsMobile()
 +  const managed = useDshConfig((state) => state.managed)
++  const dshBackend = useDshConfig((state) => state.sessionBackend === 'dsh')
    // 打开时按调用方指定的分组选中，之后在弹窗内切换
    const [section, setSection] = useState(() => useSettingsDialog.getState().section)
    // 切换分组不丢失正在输入的 API Key
-@@ -102,6 +105,7 @@ const SettingsContent = ({
+@@ -102,6 +106,7 @@ const SettingsContent = ({
          <div role="tabpanel" className={styles.content}>
            {section === 'general' ? (
              <>
-+              <ModelSetting />
++              {dshBackend ? null : <ModelSetting />}
                <ThemeSetting />
                <LocaleSetting />
                <TtsVoiceSetting />
-@@ -109,7 +113,7 @@ const SettingsContent = ({
+@@ -109,24 +114,30 @@ const SettingsContent = ({
              </>
            ) : (
              <>
 -              <ApiKeyField editor={apiKeyEditor} />
+-              <ImportHistory historyImport={historyImport} disabled={historyBusy} />
+-              <ExportHistory disabled={historyBusy} />
+-              <SettingCell
+-                label={t('deleteAllSessions')}
+-                status={null}
+-                action={
+-                  <Button
+-                    variant="dangerOutlined"
+-                    size="m"
+-                    className={styles.cellButton}
+-                    disabled={historyBusy}
+-                    onClick={historyDelete.open}
+-                  >
+-                    {t('delete')}
+-                  </Button>
+-                }
+-              />
 +              {managed ? <ManagedAuthNote /> : <ApiKeyField editor={apiKeyEditor} />}
-               <ImportHistory historyImport={historyImport} disabled={historyBusy} />
-               <ExportHistory disabled={historyBusy} />
-               <SettingCell
-@@ -275,6 +279,48 @@ const LocationSetting = () => {
++              {dshBackend ? (
++                <DshSessionNote />
++              ) : (
++                <>
++                  <ImportHistory historyImport={historyImport} disabled={historyBusy} />
++                  <ExportHistory disabled={historyBusy} />
++                  <SettingCell
++                    label={t('deleteAllSessions')}
++                    status={null}
++                    action={
++                      <Button
++                        variant="dangerOutlined"
++                        size="m"
++                        className={styles.cellButton}
++                        disabled={historyBusy}
++                        onClick={historyDelete.open}
++                      >
++                        {t('delete')}
++                      </Button>
++                    }
++                  />
++                </>
++              )}
+               {isMobile ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
+             </>
+           )}
+@@ -275,6 +286,72 @@ const LocationSetting = () => {
    )
  }
  
@@ -169,14 +475,38 @@ index 8032733..160e5e3 100644
 +  )
 +}
 +
++/** DSH 会话仓库托管会话时的说明（本地导入/导出不适用） */
++const DshSessionNote = () => {
++  const t = useTranslate()
++  return (
++    <SettingCell
++      label={t('dshSessionTitle')}
++      description={t('dshSessionManaged')}
++      status={null}
++      action={
++        <Button
++          variant="outlined"
++          size="m"
++          className={styles.cellButton}
++          onClick={() =>
++            window.open('/chat-demo/?dsh-backend=local', '_blank', 'noopener,noreferrer')
++          }
++        >
++          {t('openLegacyMode')}
++        </Button>
++      }
++    />
++  )
++}
++
  const LocaleSetting = () => {
    const t = useTranslate()
    const locale = useSettings((state) => state.locale)
 diff --git a/src/i18n/en.ts b/src/i18n/en.ts
-index 2d49027..246c5f5 100644
+index 2d49027..c849a30 100644
 --- a/src/i18n/en.ts
 +++ b/src/i18n/en.ts
-@@ -178,4 +178,15 @@ export const en = {
+@@ -178,4 +178,19 @@ export const en = {
    latestReminderLanguage: 'English',
    settingsLocaleZhCN: 'Simplified Chinese',
    settingsLocaleEnUS: 'English',
@@ -191,12 +521,16 @@ index 2d49027..246c5f5 100644
 +  managedAuthApiKey: 'Using the DeepSeek API key saved in the local DSH. No API key is required.',
 +  managedAuthUnavailable:
 +    'No DeepSeek credential was found in the local DSH. Sign in or configure an API key in DSH first.',
++  dshSessionTitle: 'Conversation storage',
++  dshSessionManaged:
++    'Conversations and models are managed by the local DSH Session store (chat mode). Open the same session in DSH to continue it there.',
++  openLegacyMode: 'Open local legacy history',
  } satisfies Record<keyof typeof zh, string>
 diff --git a/src/i18n/zh.ts b/src/i18n/zh.ts
-index d99f058..d0f1c54 100644
+index d99f058..b0a6041 100644
 --- a/src/i18n/zh.ts
 +++ b/src/i18n/zh.ts
-@@ -169,4 +169,12 @@ export const zh = {
+@@ -169,4 +169,15 @@ export const zh = {
    latestReminderLanguage: '中文',
    settingsLocaleZhCN: '简体中文',
    settingsLocaleEnUS: 'English',
@@ -208,6 +542,9 @@ index d99f058..d0f1c54 100644
 +  managedAuthAccount: '已使用本机 DSH 的 DeepSeek 账号登录，无需填写 API Key',
 +  managedAuthApiKey: '已使用本机 DSH 保存的 DeepSeek API Key，无需填写',
 +  managedAuthUnavailable: '未检测到本机 DSH 的 DeepSeek 凭据，请先在 DSH 中登录账号或配置 API Key',
++  dshSessionTitle: '会话存储',
++  dshSessionManaged: '会话与模型由本机 DSH 会话仓库（聊天模式）管理；在 DSH 中打开同一会话即可继续对话。',
++  openLegacyMode: '打开本机旧会话',
  } as const
 diff --git a/src/index.html b/src/index.html
 index 91df5f9..2bf8811 100644
@@ -306,6 +643,86 @@ index 57345b0..57ec0c3 100644
    safety_check: { level: 'high' }
    title?: { enabled: boolean }
  }
+diff --git a/src/services/chat/db.ts b/src/services/chat/db.ts
+index ca8ced0..3eacc07 100644
+--- a/src/services/chat/db.ts
++++ b/src/services/chat/db.ts
+@@ -1,5 +1,7 @@
+ import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
+ import { toSessionSummary, type Session, type SessionSummary } from './types.js'
++import { isDshSessionBackend } from '../dshConfig.js'
++import * as dshBridge from '../dshBridge.js'
+ 
+ /** IndexedDB 存储结构版本；新增或调整存储、索引时递增。 */
+ const DB_VERSION = 11
+@@ -75,13 +77,25 @@ const getDB = () =>
+     throw error
+   }))
+ 
+-export const loadSessionSummaries = async (): Promise<SessionSummary[]> =>
+-  (await (await getDB()).getAll('sessionSummaries')).map(toSessionSummary)
++export const loadSessionSummaries = async (): Promise<SessionSummary[]> => {
++  if (isDshSessionBackend()) {
++    return dshBridge.listDshSessions()
++  }
++  return (await (await getDB()).getAll('sessionSummaries')).map(toSessionSummary)
++}
+ 
+-export const loadSession = async (id: string): Promise<Session | undefined> =>
+-  (await getDB()).get('sessions', id)
++export const loadSession = async (id: string): Promise<Session | undefined> => {
++  if (isDshSessionBackend()) {
++    return dshBridge.loadDshSession(id)
++  }
++  return (await getDB()).get('sessions', id)
++}
+ 
+ export const saveSession = async (session: Session, files: StoredFile[] = []): Promise<void> => {
++  if (isDshSessionBackend()) {
++    // DSH 会话仓库是唯一真源；前端状态只是投影，不写回 IndexedDB。
++    return
++  }
+   const summary = storedSummary(session)
+   const tx = (await getDB()).transaction(['sessions', 'sessionSummaries', 'files'], 'readwrite')
+   await Promise.all([
+@@ -103,6 +117,10 @@ export const saveSession = async (session: Session, files: StoredFile[] = []): P
+ 
+ /** 未打开的会话也可重命名，只读取该会话，原子更新详情和列表。 */
+ export const renameSession = async (id: string, title: string): Promise<void> => {
++  if (isDshSessionBackend()) {
++    await dshBridge.renameDshSession(id, title)
++    return
++  }
+   const tx = (await getDB()).transaction(['sessions', 'sessionSummaries'], 'readwrite')
+   await Promise.all([
+     (async () => {
+@@ -125,6 +143,11 @@ export const renameSession = async (id: string, title: string): Promise<void> =>
+ 
+ /** 删除会话，仅清理已无会话引用的本地原件；远端文件不删。 */
+ export const deleteSession = async (sessionId: string): Promise<void> => {
++  if (isDshSessionBackend()) {
++    // 在 DSH 模式下“删除”等价于归档（可恢复），数据仍在 DSH 会话仓库中。
++    await dshBridge.archiveDshSession(sessionId)
++    return
++  }
+   const tx = (await getDB()).transaction(['sessions', 'sessionSummaries', 'files'], 'readwrite')
+   await Promise.all([
+     (async () => {
+@@ -157,8 +180,12 @@ const putFiles = async (store: 'files' | 'filesStaging', files: StoredFile[]) =>
+ 
+ export const saveFiles = (files: StoredFile[]): Promise<void> => putFiles('files', files)
+ 
+-export const loadFile = async (id: string): Promise<Blob | undefined> =>
+-  (await (await getDB()).get('files', id))?.blob
++export const loadFile = async (id: string): Promise<Blob | undefined> => {
++  if (isDshSessionBackend()) {
++    return dshBridge.loadDshFile(id)
++  }
++  return (await (await getDB()).get('files', id))?.blob
++}
+ 
+ /** 清空导入暂存：开始导入前清除上次中断（如关闭页面）遗留的数据，导入失败后清除本次写入。 */
+ export const clearStaging = async (): Promise<void> => {
 diff --git a/src/services/chat/reply.ts b/src/services/chat/reply.ts
 index 85322eb..2406985 100644
 --- a/src/services/chat/reply.ts
@@ -329,18 +746,30 @@ index 85322eb..2406985 100644
      if (reminder && reminder !== previousReminder) {
        messages.push({ role: 'latest_reminder', content: reminder })
 diff --git a/src/services/chat/store.ts b/src/services/chat/store.ts
-index 4e37a75..9ca0418 100644
+index 4e37a75..daf6eae 100644
 --- a/src/services/chat/store.ts
 +++ b/src/services/chat/store.ts
-@@ -12,6 +12,7 @@ import {
+@@ -12,6 +12,8 @@ import {
    useUploads,
  } from '../attachments.js'
  import { useSettings } from '../settings.js'
-+import { modelFeatures } from '../dshConfig.js'
++import { isDshSessionBackend, modelFeatures, useDshConfig } from '../dshConfig.js'
++import { streamDshReply } from '../dshBridge.js'
  import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
  import * as db from './db.js'
  import {
-@@ -262,12 +263,12 @@ export const bindChatPersistence = () => {
+@@ -187,6 +189,10 @@ const updateReply = (sessionId: string, reply: AssistantMessage) =>
+   }))
+ 
+ const persist = (sessionId: string) => {
++  if (isDshSessionBackend()) {
++    // DSH 会话仓库是唯一真源：流式/编辑状态只存在于内存直到由 DSH 落盘。
++    return
++  }
+   const session = getSession(sessionId)
+   if (session) {
+     unsavedSessions.add(sessionId)
+@@ -262,12 +268,12 @@ export const bindChatPersistence = () => {
  
  /** 按当前开关创建回复：深度思考对应 thinking，智能搜索控制 deepseek_web_search。 */
  const createReply = (): AssistantMessage => {
@@ -355,7 +784,168 @@ index 4e37a75..9ca0418 100644
      thinking,
      search,
      prefix: true,
-@@ -1014,23 +1015,26 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
+@@ -308,7 +314,22 @@ export const initChat = (): Promise<void> => {
+     try {
+       const summaries = await db.loadSessionSummaries()
+       if (epoch === historyEpoch) {
+-        set({ ready: true, sessions: sortSessions(summaries) })
++        const preferred = useDshConfig.getState().hostSessionId
++        const nextActive =
++          get().activeId ??
++          (isDshSessionBackend() &&
++          preferred !== null &&
++          summaries.some((summary) => summary.id === preferred)
++            ? preferred
++            : null)
++        set({
++          ready: true,
++          sessions: sortSessions(summaries),
++          ...(nextActive === null ? {} : { activeId: nextActive }),
++        })
++        if (nextActive !== null && nextActive === preferred) {
++          void ensureSessionLoaded(nextActive)
++        }
+       }
+     } catch (error) {
+       if (epoch === historyEpoch) {
+@@ -326,7 +347,11 @@ export const initChat = (): Promise<void> => {
+ 
+ /** 同一会话合并并发读取；切换只改变 activeId，旧请求不会把界面切回去。 */
+ const ensureSessionLoaded = (id: string): Promise<void> => {
+-  if (getSession(id)) {
++  if (isDshSessionBackend()) {
++    if (getStreamController(id)) {
++      return Promise.resolve()
++    }
++  } else if (getSession(id)) {
+     return Promise.resolve()
+   }
+   const pending = sessionLoads.get(id)
+@@ -352,7 +377,12 @@ const ensureSessionLoaded = (id: string): Promise<void> => {
+       }
+       const settled = settleInterrupted(normalizeSession(stored))
+       // 读取期间可能已在列表重命名，保留最新元数据，不能让旧读取覆盖它。
+-      const session = sameSummary(settled, summary) ? settled : { ...settled, ...summary }
++      // DSH 模式下以会话仓库读到的内容为准（标题也来自 DSH）。
++      const session = isDshSessionBackend()
++        ? settled
++        : sameSummary(settled, summary)
++          ? settled
++          : { ...settled, ...summary }
+       touchSession(id)
+       set((state) => ({ sessionCache: { ...state.sessionCache, [id]: session } }))
+       if (session !== stored) {
+@@ -397,6 +427,9 @@ const waitForIdle = (sessionId?: string) =>
+  * 期间停止生成并禁止修改会话；失败时清除暂存，保留原有记录。
+  */
+ export const replaceHistory = async (write: () => Promise<void>): Promise<number> => {
++  if (isDshSessionBackend()) {
++    throw new Error('History is managed by DSH in this mode')
++  }
+   if (get().importingHistory) {
+     throw new Error('History replacement is already in progress')
+   }
+@@ -471,6 +504,19 @@ export const renameSession = (id: string, title: string) => {
+   if (controller) {
+     titleRequests.delete(controller)
+   }
++  if (isDshSessionBackend()) {
++    if (getSession(id)) {
++      updateSession(id, (session) => ({ ...session, title }))
++    } else {
++      set((state) => ({
++        sessions: state.sessions.map((session) =>
++          session.id === id ? { ...session, title } : session
++        ),
++      }))
++    }
++    void db.renameSession(id, title).catch(db.reportStorageError('rename session'))
++    return
++  }
+   if (getSession(id)) {
+     updateSession(id, (session) => ({ ...session, title }))
+     persist(id)
+@@ -561,6 +607,9 @@ export const sendMessage = (targetSessionId: string | null) => {
+     return false
+   }
+   const { text, files } = prepared
++  if (isDshSessionBackend() && files.length > 0) {
++    return false
++  }
+   const now = Date.now()
+   let sessionId = targetSessionId
+   if (
+@@ -571,7 +620,7 @@ export const sendMessage = (targetSessionId: string | null) => {
+   }
+   if (sessionId === null) {
+     const session: Session = {
+-      id: createId(),
++      id: isDshSessionBackend() ? `session-${createId()}` : createId(),
+       title: '',
+       createdAt: now,
+       updatedAt: now,
+@@ -626,6 +675,9 @@ export const sendMessage = (targetSessionId: string | null) => {
+ 
+ /** 重新生成当前路径上的回答：在原问题下新增版本，不覆盖旧回答和后续对话。 */
+ export const regenerateReply = (sessionId: string, messageId?: string) => {
++  if (isDshSessionBackend()) {
++    return
++  }
+   if (get().importingHistory || deletingSessions.has(sessionId)) {
+     return
+   }
+@@ -652,6 +704,9 @@ export const regenerateReply = (sessionId: string, messageId?: string) => {
+ 
+ /** 编辑提问后新增同父版本，保留原文件；旧问题的所有回答与后续对话仍可切回。 */
+ export const editMessage = (sessionId: string, messageId: string, content: string): boolean => {
++  if (isDshSessionBackend()) {
++    return false
++  }
+   if (get().importingHistory || deletingSessions.has(sessionId)) {
+     return false
+   }
+@@ -684,6 +739,9 @@ export const editMessage = (sessionId: string, messageId: string, content: strin
+ }
+ 
+ export const selectMessageVersion = (sessionId: string, messageId: string) => {
++  if (isDshSessionBackend()) {
++    return
++  }
+   if (get().importingHistory || deletingSessions.has(sessionId)) {
+     return
+   }
+@@ -696,6 +754,9 @@ export const selectMessageVersion = (sessionId: string, messageId: string) => {
+ 
+ /** 继续最后一条未完成的回答：保留原消息与开关，仅将新流的内容追加到原块之后。 */
+ export const continueReply = (sessionId: string, messageId: string) => {
++  if (isDshSessionBackend()) {
++    return
++  }
+   if (get().importingHistory || deletingSessions.has(sessionId)) {
+     return
+   }
+@@ -734,6 +795,9 @@ export const continueReply = (sessionId: string, messageId: string) => {
+ 
+ /** 附件补传失败后重试：保留原回答位置，重新补传并请求 */
+ export const retryUpload = (sessionId: string, messageId: string) => {
++  if (isDshSessionBackend()) {
++    return
++  }
+   if (get().importingHistory || deletingSessions.has(sessionId)) {
+     return
+   }
+@@ -985,6 +1049,10 @@ const waitForRetry = (attempt: number, signal: AbortSignal) =>
+  * 服务端判定 file_id 失效时重新补传后重发，退避重试且次数有上限，超过则按原始报错收尾。
+  */
+ const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
++  if (isDshSessionBackend()) {
++    await streamReplyViaDsh(sessionId, initial, request)
++    return
++  }
+   const controller = new AbortController()
+   if (!getSession(sessionId)?.title) {
+     titleRequests.add(controller)
+@@ -1014,23 +1082,26 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
          reply = { ...reply, latestReminder }
          updateReply(sessionId, reply)
          persist(sessionId)
@@ -386,12 +976,299 @@ index 4e37a75..9ca0418 100644
            },
            controller.signal
          )
+@@ -1117,3 +1188,125 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
+     persist(sessionId)
+   }
+ }
++
++// ---------------------------------------------------------------------------
++// DSH-backed mode (DSH Session store is the single source of truth)
++// ---------------------------------------------------------------------------
++
++/** 拉取一次 DSH 会话列表，并在活动会话的更新时间/标题变化时刷新其内容。 */
++export const refreshDshSessions = async (): Promise<void> => {
++  if (!isDshSessionBackend() || get().importingHistory) {
++    return
++  }
++  try {
++    const summaries = await db.loadSessionSummaries()
++    if (!isDshSessionBackend()) {
++      return
++    }
++    // 本页正在流式提交/刚创建、DSH 尚未列出的会话不要从列表里丢掉
++    const streamingIds = Object.keys(get().streaming)
++    const merged = [...summaries]
++    for (const id of streamingIds) {
++      if (!merged.some((summary) => summary.id === id)) {
++        const cached = getSession(id)
++        if (cached) {
++          merged.push(toSessionSummary(cached))
++        }
++      }
++    }
++    set({ sessions: sortSessions(merged) })
++    const activeId = get().activeId
++    if (activeId !== null && !getStreamController(activeId)) {
++      const summary = summaries.find((session) => session.id === activeId)
++      const cached = getSession(activeId)
++      if (
++        summary !== undefined &&
++        (cached === undefined ||
++          summary.updatedAt !== cached.updatedAt ||
++          summary.title !== cached.title)
++      ) {
++        const stored = await db.loadSession(activeId)
++        if (stored && get().activeId === activeId && !getStreamController(activeId)) {
++          const session = settleInterrupted(normalizeSession(stored))
++          set((state) => ({
++            sessionCache: { ...state.sessionCache, [activeId]: session },
++          }))
++        }
++      }
++    }
++  } catch {
++    // 列表轮询失败不打断对话；下一次轮询会重试
++  }
++}
++
++/** 流式回复结束后让 DSH 生成的标题/最终记录回流到 chat-demo 视图。 */
++const scheduleDshRefresh = (sessionId: string) => {
++  const run = () => {
++    if (get().activeId === sessionId || get().sessions.some((s) => s.id === sessionId)) {
++      void refreshDshSessions()
++    }
++  }
++  setTimeout(run, 400)
++  setTimeout(run, 1800)
++}
++
++const streamReplyViaDsh = async (
++  sessionId: string,
++  initial: AssistantMessage,
++  request: Request
++) => {
++  const controller = new AbortController()
++  set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
++  let reply = initial
++  let frame = 0
++  const flush = () => {
++    cancelAnimationFrame(frame)
++    frame = 0
++    updateReply(sessionId, reply)
++  }
++  streamFlushes.set(sessionId, flush)
++  try {
++    const blockIndexes = new Map<number, number>()
++    const events = streamDshReply(
++      sessionId,
++      // DSH 会话的模型/推理档/工具由 DSH 自己管理，这里只提交用户文本
++      { text: request.question.content },
++      controller.signal
++    )
++    for await (const event of events) {
++      reply = applyEvent(reply, event, Date.now(), blockIndexes)
++      if (document.visibilityState === 'hidden') {
++        flush()
++      } else {
++        frame ||= requestAnimationFrame(flush)
++      }
++    }
++    reply = settleReply(reply, 'done', Date.now())
++  } catch (error) {
++    if (controller.signal.aborted) {
++      reply = settleReply(reply, 'stopped', Date.now())
++    } else if (error instanceof ApiError) {
++      reply = settleReply(reply, 'error', Date.now(), {
++        kind: error.kind,
++        message: error.message,
++        status: error.status,
++        localMessage: error.localMessage,
++      })
++    } else {
++      reply = settleReply(reply, 'error', Date.now(), {
++        kind: 'protocol',
++        message: error instanceof Error ? error.message : String(error),
++      })
++    }
++  } finally {
++    streamFlushes.delete(sessionId)
++    cancelAnimationFrame(frame)
++    updateReply(sessionId, reply)
++    set((state) => ({
++      streaming: Object.fromEntries(
++        Object.entries(state.streaming).filter(([id]) => id !== sessionId)
++      ),
++    }))
++    scheduleDshRefresh(sessionId)
++  }
++}
+diff --git a/src/services/dshBridge.ts b/src/services/dshBridge.ts
+new file mode 100644
+index 0000000..36cf98e
+--- /dev/null
++++ b/src/services/dshBridge.ts
+@@ -0,0 +1,155 @@
++import { ApiError } from './api/client.js'
++import { readMessageEvent } from './api/parseEvent.js'
++import { readServerSentEvents } from './api/sse.js'
++import type { MessageStreamEvent } from './api/types.js'
++import type { Session, SessionSummary } from './chat/types.js'
++import { useDshConfig } from './dshConfig.js'
++
++/**
++ * DSH 会话桥（同源 `/chat-demo/dsh/*`，由 dsh-chat-demo 插件 Host 半提供）。
++ * DSH 会话仓库是唯一真源：chat-demo 只负责展示与提交输入。
++ */
++const BASE = '/chat-demo/dsh'
++
++const endpoint = (path: string): URL => {
++  const url = new URL(`${BASE}${path}`, window.location.origin)
++  const hostSession = useDshConfig.getState().hostSessionId
++  if (hostSession !== null) {
++    url.searchParams.set('hostSession', hostSession)
++  }
++  return url
++}
++
++const errorFromResponse = async (response: Response): Promise<ApiError> => {
++  let message = response.statusText || `HTTP ${response.status}`
++  try {
++    const body = (await response.json()) as { error?: { message?: unknown } }
++    if (typeof body?.error?.message === 'string' && body.error.message.length > 0) {
++      message = body.error.message
++    }
++  } catch {
++    // keep the status text
++  }
++  return new ApiError('http', message, response.status)
++}
++
++const requestJson = async <T>(path: string, init?: RequestInit): Promise<T> => {
++  const response = await fetch(endpoint(path), {
++    ...init,
++    headers: {
++      Accept: 'application/json',
++      ...(init?.body === undefined ? {} : { 'Content-Type': 'application/json' }),
++      ...(init?.headers ?? {}),
++    },
++  })
++  if (!response.ok) {
++    throw await errorFromResponse(response)
++  }
++  return (await response.json()) as T
++}
++
++export const listDshSessions = async (): Promise<SessionSummary[]> => {
++  const data = await requestJson<{ sessions?: SessionSummary[] }>('/sessions')
++  return Array.isArray(data.sessions) ? data.sessions : []
++}
++
++export const loadDshSession = async (id: string): Promise<Session | undefined> => {
++  try {
++    const data = await requestJson<{ session?: Session }>(
++      `/sessions/${encodeURIComponent(id)}`
++    )
++    return data.session
++  } catch (error) {
++    if (error instanceof ApiError && error.status === 404) {
++      return undefined
++    }
++    throw error
++  }
++}
++
++export const renameDshSession = async (id: string, title: string): Promise<void> => {
++  await requestJson(`/sessions/${encodeURIComponent(id)}/rename`, {
++    method: 'POST',
++    body: JSON.stringify({ title }),
++  })
++}
++
++export const archiveDshSession = async (id: string): Promise<void> => {
++  await requestJson(`/sessions/${encodeURIComponent(id)}/archive`, { method: 'POST' })
++}
++
++export const loadDshFile = async (id: string): Promise<Blob | undefined> => {
++  const response = await fetch(endpoint(`/files/${encodeURIComponent(id)}`), {
++    headers: { Accept: '*/*' },
++  })
++  if (!response.ok) {
++    return undefined
++  }
++  return response.blob()
++}
++
++/**
++ * Submit one user prompt to a DSH chat session and stream the reply as the
++ * Anthropic-style SSE events chat-demo's parser already understands.
++ */
++export async function* streamDshReply(
++  sessionId: string,
++  body: { text: string; model?: string; thinking?: boolean },
++  signal: AbortSignal
++): AsyncGenerator<MessageStreamEvent> {
++  let response: Response
++  try {
++    response = await fetch(endpoint(`/sessions/${encodeURIComponent(sessionId)}/prompt`), {
++      method: 'POST',
++      headers: {
++        'Content-Type': 'application/json',
++        Accept: 'text/event-stream',
++      },
++      body: JSON.stringify(body),
++      signal,
++    })
++  } catch (error) {
++    if (signal.aborted) {
++      throw error
++    }
++    throw new ApiError('network', error instanceof Error ? error.message : String(error))
++  }
++  if (!response.ok) {
++    throw await errorFromResponse(response)
++  }
++  const contentType = response.headers.get('Content-Type') ?? ''
++  if (!response.body || !contentType.includes('text/event-stream')) {
++    throw new ApiError('protocol', 'DSH bridge did not return an event stream')
++  }
++  for await (const { event: eventName, data } of readServerSentEvents(response.body, signal)) {
++    let payload: unknown
++    try {
++      payload = JSON.parse(data)
++    } catch {
++      if (eventName === 'error') {
++        throw new ApiError('stream', data)
++      }
++      continue
++    }
++    if (
++      payload !== null &&
++      typeof payload === 'object' &&
++      'error' in payload &&
++      typeof (payload as { error?: { message?: unknown } }).error?.message === 'string'
++    ) {
++      throw new ApiError('stream', String((payload as { error: { message: string } }).error.message))
++    }
++    if (eventName === 'error') {
++      throw new ApiError('stream', data)
++    }
++    const event = readMessageEvent(payload)
++    if (event === null) {
++      continue
++    }
++    yield event
++    if (event.type === 'message_stop') {
++      return
++    }
++  }
++  throw new ApiError('interrupted', '')
++}
 diff --git a/src/services/dshConfig.ts b/src/services/dshConfig.ts
 new file mode 100644
-index 0000000..a41c9d0
+index 0000000..25c1e23
 --- /dev/null
 +++ b/src/services/dshConfig.ts
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,161 @@
 +import { create } from 'zustand'
 +
 +/** DeepSeek Harness（DSH）宿主注入的模型条目 */
@@ -418,6 +1295,9 @@ index 0000000..a41c9d0
 +/** 宿主的凭据模式：账号登录 / API Key / 未配置 */
 +export type DshAuthMode = 'account' | 'apiKey' | 'none' | null
 +
++/** 会话记录的来源：本机 IndexedDB（旧模式）或 DSH 会话仓库（唯一真源） */
++export type SessionBackend = 'local' | 'dsh'
++
 +type DshConfigState = {
 +  /** 配置请求是否已经结束（成功或失败） */
 +  loaded: boolean
@@ -426,6 +1306,9 @@ index 0000000..a41c9d0
 +  authMode: DshAuthMode
 +  models: DshModel[]
 +  defaultModel: string | null
++  sessionBackend: SessionBackend
++  /** 内嵌面板所在 DSH 会话的 id，用于把新会话归到同一工作区（可缺省） */
++  hostSessionId: string | null
 +  load: () => Promise<void>
 +}
 +
@@ -466,12 +1349,27 @@ index 0000000..a41c9d0
 + * 读取宿主配置（服务地址固定为同源的 `/chat-demo/config`，由 DSH 插件提供）。
 + * 纯静态部署或请求失败时回退到内置模型列表，并保留手动填写 API Key 的路径。
 + */
++const queryParam = (name: string): string | null => {
++  try {
++    const value = new URLSearchParams(window.location.search).get(name)
++    return value !== null && value.length > 0 ? value : null
++  } catch {
++    return null
++  }
++}
++
++/** 会话是否由 DSH 会话仓库托管（chat-demo 只做前端） */
++export const isDshSessionBackend = (): boolean =>
++  useDshConfig.getState().sessionBackend === 'dsh'
++
 +export const useDshConfig = create<DshConfigState>((set, get) => ({
 +  loaded: false,
 +  managed: false,
 +  authMode: null,
 +  models: FALLBACK_MODELS,
 +  defaultModel: null,
++  sessionBackend: 'local',
++  hostSessionId: queryParam('dsh-host-session'),
 +  async load() {
 +    if (get().loaded) {
 +      return
@@ -491,6 +1389,7 @@ index 0000000..a41c9d0
 +        models?: DshModel[]
 +        defaultModel?: string
 +        auth?: { mode?: DshAuthMode }
++        sessionBackend?: SessionBackend
 +      }
 +      const models = Array.isArray(config.models)
 +        ? config.models.filter(
@@ -498,6 +1397,14 @@ index 0000000..a41c9d0
 +              typeof model?.id === 'string' && model.id.length > 0
 +          )
 +        : []
++      // `?dsh-backend=local` 可显式回到旧的 IndexedDB 模式（用于访问/迁移本机旧历史）
++      const override = queryParam('dsh-backend')
++      const sessionBackend: SessionBackend =
++        override === 'local'
++          ? 'local'
++          : config.sessionBackend === 'dsh'
++            ? 'dsh'
++            : 'local'
 +      set({
 +        loaded: true,
 +        managed: config.managed === true,
@@ -507,6 +1414,7 @@ index 0000000..a41c9d0
 +          typeof config.defaultModel === 'string' && config.defaultModel.length > 0
 +            ? config.defaultModel
 +            : null,
++        sessionBackend,
 +      })
 +    } catch {
 +      set({
@@ -515,6 +1423,7 @@ index 0000000..a41c9d0
 +        authMode: null,
 +        models: FALLBACK_MODELS,
 +        defaultModel: null,
++        sessionBackend: 'local',
 +      })
 +    } finally {
 +      clearTimeout(timer)

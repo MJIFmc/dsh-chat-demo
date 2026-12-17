@@ -79,15 +79,26 @@ window.__ModuleLoader__.load({
         () => api.locale.getSnapshot()
       )
 
-    const pageUrl = () => {
+    const pageUrl = (hostSessionId) => {
       const url = new URL('/chat-demo/', window.location.origin)
       url.searchParams.set('dsh-theme', isDarkTheme() ? 'dark' : 'light')
       url.searchParams.set('dsh-locale', activeLocale())
+      if (typeof hostSessionId === 'string' && hostSessionId.length > 0) {
+        url.searchParams.set('dsh-host-session', hostSessionId)
+      }
       return url.toString()
     }
 
-    const openNewPage = () => {
-      window.open(pageUrl(), '_blank', 'noopener,noreferrer')
+    const openNewPage = (hostSessionId) => {
+      window.open(pageUrl(hostSessionId), '_blank', 'noopener,noreferrer')
+    }
+
+    const activeHostSession = () => {
+      try {
+        return api?.sidebarRight?.mounted?.getSnapshot?.() ?? null
+      } catch {
+        return null
+      }
     }
 
     const openPanel = () => {
@@ -184,17 +195,18 @@ window.__ModuleLoader__.load({
             className: 'dsh-chat-demo-side',
             title: t('openPage'),
             'aria-label': t('openPage'),
-            onClick: openNewPage,
+            onClick: () => openNewPage(activeHostSession()),
           },
           externalIcon()
         )
       )
     }
 
-    function ChatDemoPanel() {
+    function ChatDemoPanel(props) {
       useLocale()
+      const hostSessionId = typeof props?.sessionId === 'string' ? props.sessionId : null
       const [revision, setRevision] = React.useState(0)
-      const src = React.useMemo(() => pageUrl(), [revision])
+      const src = React.useMemo(() => pageUrl(hostSessionId), [revision, hostSessionId])
       return h(
         'div',
         { className: 'dsh-chat-demo-panel' },
@@ -207,7 +219,7 @@ window.__ModuleLoader__.load({
               type: 'button',
               className: 'dsh-chat-demo-bar-btn',
               title: t('openPage'),
-              onClick: openNewPage,
+              onClick: () => openNewPage(hostSessionId),
             },
             externalIcon(),
             h('span', null, t('openPage'))

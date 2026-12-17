@@ -20,6 +20,7 @@ import { once } from 'node:events'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import { registerDshBridge } from './bridge.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const DIST_ROOT = path.join(HERE, 'dist')
@@ -231,12 +232,17 @@ const handleConfig = async (req, res, ctx) => {
   }
   try {
     const [models, credential] = await Promise.all([listModels(ctx), resolveCredential(ctx)])
+    const sessionBackend =
+      ctx.get('sessionController') !== undefined && ctx.get('sessionQuery') !== undefined
+        ? 'dsh'
+        : 'local'
     sendJson(res, 200, {
       version: 1,
       managed: true,
       auth: { mode: credential === null ? 'none' : credential.mode },
       models,
       defaultModel: defaultModelId(ctx, models),
+      sessionBackend,
     })
   } catch (error) {
     sendJson(res, 500, {
@@ -461,4 +467,5 @@ export function apply(ctx) {
       }),
     'chat-demo: static site'
   )
+  registerDshBridge(ctx)
 }

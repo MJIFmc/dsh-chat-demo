@@ -1,8 +1,8 @@
 {
   "name": "dsh-chat-demo",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Embeds the official DeepSeek chat-demo in the DSH Web UI with shared API configuration and model selection.",
+  "description": "Embeds the official DeepSeek chat-demo in the DSH Web UI; DSH chat-mode sessions are the single source of truth.",
   "license": "MIT",
   "type": "module",
   "exports": {
@@ -13,6 +13,7 @@
   },
   "files": [
     "index.js",
+    "bridge.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",

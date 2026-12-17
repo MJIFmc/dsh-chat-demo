@@ -1,174 +1,87 @@
 # dsh-chat-demo
 
-An **unofficial** integration that embeds the official
-[DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo) inside the
-[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) Web UI, with
-a bottom-right launcher, a right-sidebar panel, and — most importantly — the
-same API configuration and model catalog the local DSH already uses.
+Embeds the official [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo) (v0.1.4, MIT) in the DeepSeek Harness (DSH) Web UI.
 
-> This project is community-built. It is not affiliated with, sponsored by, or
-> endorsed by DeepSeek. “DeepSeek” and “DeepSeek Harness” are used only to
-> identify the software being integrated. See
-> [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+**Phase 3**: chat-demo now doubles as an alternate front-end for DSH **Chat mode** conversations. The DSH Session repository is the single source of truth; chat-demo no longer keeps a second copy of those conversations in IndexedDB.
 
 <img width="1440" height="900" alt="main page" src="https://github.com/user-attachments/assets/f647a649-5bb8-4584-8aad-426e47f94865" />
 
 ![Chat-demo opened as a standalone page](docs/new-page.png)
 
-## Features
+## What it does
 
-- **Bottom-right quick entry** in the DSH window: a `Chat` pill opens the chat
-  demo in a right-sidebar tab; the adjacent `↗` button opens the same page in a
-  new browser tab.
-- **Right-sidebar panel** that hosts the full chat-demo UI (conversations,
-  deep thinking, smart search, markdown, KaTeX, Mermaid, attachments, speech),
-  with a toolbar for “open in new page” and reload.
-- **Shared API configuration** — the browser never asks for an API key. The
-  plugin's Host half resolves the credential DSH itself uses (DeepSeek account
-  sign-in first, then the `DEEPSEEK_API_KEY` credential reference) and injects
-  it into a same-origin proxy, so chat-demo's settings show “managed by local
-  DSH” instead of an API-key field.
-- **Model selection driven by DSH** — chat-demo's Settings lists the live
-  DeepSeek model catalog from DSH and defaults to DSH's current default model.
-  DeepSeek-only protocol extensions (server-side search/link-reading tools,
-  server-side titles, `latest_reminder`) are gated per model, so models that do
-  not support them still work instead of returning HTTP 400.
-- **Trust-fenced routes** — the new HTTP routes use DSH's browser-session
-  admission check (`connection.requestRejection`), the same fence as DSH's own
-  `/api` routes; requests without a valid DSH browser session get 401.
-- **Loopback only** — like DSH itself, the integration assumes a loopback-bound
-  Web UI; it does not add a network-facing service.
+- A floating **Chat** shortcut in the DSH window opens chat-demo in a right-sidebar tab; the adjacent **↗** opens the same page in a new browser tab.
+- In DSH mode (the default whenever DSH provides `sessionController` + `sessionQuery`):
+  - The conversation list is DSH's top-level sessions whose agent preset is `chat`.
+  - Opening a conversation reads the DSH Session log and maps it to chat-demo's view: human user messages, assistant reasoning/text, and image/file attachments. `latest-reminder` and other injected user-role messages are filtered out.
+  - Sending a message calls DSH `session/prompt` and streams the reply from DSH `session/follow`. Stop cancels that DSH turn (only if this bridge request started it).
+  - Rename calls DSH `session/rename`; deleting a conversation archives it through the DSH workspace registry.
+  - DSH-originated images/files are served through the bridge from DSH attachment storage.
+  - New conversations are created with agent preset `chat`. When the panel is opened from a DSH session, the new conversation is placed in that session's workspace; the iframe passes the host session id, and a new page opened from the panel carries it too.
+  - Opening the panel from a DSH chat session auto-selects that same session in chat-demo.
+  - DSH owns the model, reasoning effort, web-tool policy and titles of these sessions. chat-demo's local model/search/thinking/upload controls are hidden in DSH mode; use the DSH composer to change a session's model/tools. DSH's generated titles appear in the chat-demo list after the normal session refresh.
+  - The page polls the DSH session list every 5 s (and on focus) so DSH-side changes appear.
+- Local-only chat-demo operations are disabled in DSH mode to avoid a false second writer: branch switching, edit/regenerate/continue, attachments upload, chat-demo import/export/delete-all, and the local model selector.
+- **Legacy mode**: `GET /chat-demo/?dsh-backend=local` (also reachable from Settings → “打开本机旧会话”) keeps the old behavior: chat-demo's own IndexedDB history plus the DSH-credentialed DeepSeek API proxy. This is how existing local chat-demo conversations remain accessible and exportable. They are not automatically migrated into DSH; once you use DSH mode, DSH is the only store for conversations shown there.
 
-## How it works
+### Not rendered / not supported in DSH mode
 
-```
-DSH Web UI (:3080)
-├─ shell.overlay        → floating Chat / ↗ launcher            (client.js)
-├─ sidebar.right.pane.tab
-│    └─ <iframe src="/chat-demo/?dsh-theme=…&dsh-locale=…">
-│          │  same origin
-│          ├─ GET  /chat-demo/…            static build (dist/)   (index.js)
-│          ├─ GET  /chat-demo/config       models + auth mode
-│          └─ *    /chat-demo/api/*        → https://api.deepseek.com/*
-│                                           credential injected server-side
-└─ …
-```
+- DSH tool-call and tool-result events (for example web search/fetch cards) are not mapped into chat-demo's transcript; the DSH UI shows the full trace. Assistant reasoning and final text are mapped.
+- DSH sessions without a `chat` preset (including imported website chats before a preset is chosen) are not listed. Select/continue them in DSH if you need them.
+- Branching in chat-demo is disabled; DSH's fork creates a separate new Session instead.
+- Local chat-demo history attachment upload and local history import/export remain available only in legacy mode.
 
-The Host half never exposes the credential to the browser. The chat page sends
-its ordinary requests to the same-origin proxy; the proxy attaches the DSH
-credential (`x-dsh-auth-token` for account sign-in, or `x-api-key` for a stored
-API key), streams SSE/binary responses back, and frees the browser of API-key
-handling entirely.
-
-## Requirements
-
-- DeepSeek Harness **0.2.2-rc.1** (Web profile) — tested against that release;
-  the client half relies on DSH's `shell.overlay`, `sidebar.right.pane.tab`,
-  `sidebarRight`/`sidebarRightTabs` and locale services, which may change in
-  future DSH versions.
-- A DeepSeek credential already configured in DSH: either a signed-in DeepSeek
-  account (the `deepseek-account` route) or a `DEEPSEEK_API_KEY` credential
-  reference.
-- Node.js 22.12+ if you want to rebuild the embedded static site.
-
-## Installation
-
-The plugin is a normal DSH bundle (a package with `dsh.bundle.patch` and
-`dsh.client`; it has no npm dependencies of its own).
-
-1. Put this directory at a stable path, for example
-   `/opt/dsh-chat-demo` or `~/dsh-plugins/dsh-chat-demo`.
-2. Add it to the Web profile's `package.json`
-   (`$DSH_HOME/profiles/<profile>/package.json`):
-
-   ```json
-   {
-     "dependencies": {
-       "dsh-chat-demo": "link:/opt/dsh-chat-demo"
-     },
-     "dsh": {
-       "profile": {
-         "bundles": [
-           "@deepseek-ai/dsh-base",
-           "@deepseek-ai/dsh-web-app",
-           "dsh-chat-demo"
-         ]
-       }
-     }
-   }
-   ```
-
-3. Link it into the profile's `node_modules`:
-
-   ```sh
-   ln -s /opt/dsh-chat-demo "$DSH_HOME/profiles/<profile>/node_modules/dsh-chat-demo"
-   ```
-
-4. Restart the DSH Web profile. The Host half registers HTTP routes, so a
-   process restart is required; the client half is served on the next page load.
-   After the restart, open the new token link printed/logged by DSH.
-
-Alternatively, when DSH's plugin manager is available to an agent session,
-install the directory as a bundle (`install_bundle` with this package directory
-as the target) and restart the profile if the Host routes are not applied live.
-
-## Configuration
-
-There are no plugin-specific configuration fields. The plugin reads:
-
-- the DeepSeek credential from DSH's credential service / account service;
-- the DeepSeek model catalog from DSH's `llm` service (`listModels`);
-- the default model from DSH's `agentDefaultModel` selection.
-
-### Routes registered by the Host half
+## Routes
 
 | Route | Purpose |
 | --- | --- |
-| `GET /chat-demo/…` | The chat-demo static build shipped in `dist/`. |
-| `GET /chat-demo/config` | `{managed, auth: {mode}, models, defaultModel}` for the page. |
-| `/chat-demo/api/*` | Same-origin proxy to `https://api.deepseek.com/*` with DSH credentials injected. |
+| `GET /chat-demo/…` | The built chat-demo static site (`dist/`). |
+| `GET /chat-demo/config` | `{managed, auth: {mode}, models, defaultModel, sessionBackend}` for the page. `sessionBackend` is `dsh` when the bridge services are available. |
+| `/chat-demo/api/*` | Same-origin proxy to `https://api.deepseek.com/*`, with DSH credentials injected server-side. Used by legacy chat-demo and by chat-demo helpers such as voice/TTS. |
+| `GET /chat-demo/dsh/sessions` | List DSH `chat`-preset sessions in chat-demo summary shape. |
+| `GET /chat-demo/dsh/sessions/:id` | Read one DSH chat session and convert its log to chat-demo's Session shape. |
+| `POST /chat-demo/dsh/sessions/:id/prompt` | Create the session if absent (agent preset `chat`), submit text via DSH and stream the reply as chat-demo-compatible SSE. |
+| `POST /chat-demo/dsh/sessions/:id/rename` | Rename through DSH. |
+| `POST /chat-demo/dsh/sessions/:id/archive` | Archive the DSH session (stop any activity). |
+| `GET /chat-demo/dsh/files/:attachmentId` | Serve a DSH image/file attachment seen in a session. |
 
-All three answer only requests admitted by DSH's browser-session fence.
+All routes are fenced by `ctx.connection.requestRejection(req)`, the same authenticated browser-session fence used by the shipped `/api` routes.
 
-## Rebuilding the embedded chat-demo
+## Layout
 
-`dist/` is produced from the upstream chat-demo v0.1.4 plus
-[`patches/chat-demo-dsh.patch`](patches/chat-demo-dsh.patch). To reproduce:
+- `index.js` — Host half: static serving, `/chat-demo/config`, credential resolution, DeepSeek API proxy.
+- `bridge.js` — Host half: DSH session bridge (`/chat-demo/dsh/*`). Uses `sessionController`, `sessionQuery`, `workspaceRegistry`, `attachments`, `llm` services. No DSH package imports are needed.
+- `client.js` — Client half: floating launcher, right-sidebar tab type (`kind: chat-demo`), iframe panel; passes the host session id into the iframe/new-page URL.
+- `dist/` — chat-demo build with `CHAT_DEMO_API_ORIGIN=/chat-demo/api`.
+- `patches/chat-demo-dsh.patch` — source patch applied to upstream chat-demo v0.1.4 (shared-config bootstrap, DSH backend adapter, session bridge client, UI capability gating, legacy local mode).
+- `third_party/` and `THIRD_PARTY_NOTICES.md` — upstream notices/license.
+
+## Rebuild the embedded page
 
 ```sh
 git clone --depth 1 https://github.com/deepseek-ai/chat-demo.git /tmp/chat-demo
-cd /tmp/chat-demo
-git apply /path/to/dsh-chat-demo/patches/chat-demo-dsh.patch
+cd /tmp/chat-demo && git apply /mnt/f/dsh-plugins/dsh-chat-demo/patches/chat-demo-dsh.patch
 pnpm install
 CHAT_DEMO_API_ORIGIN=/chat-demo/api pnpm build
-rm -rf /path/to/dsh-chat-demo/dist && cp -r dist /path/to/dsh-chat-demo/dist
+rm -rf /mnt/f/dsh-plugins/dsh-chat-demo/dist && cp -r dist /mnt/f/dsh-plugins/dsh-chat-demo/dist
 ```
 
-Then reload the DSH page (the static build is read from `dist/` on each
-request).
+Host changes (`index.js`, `bridge.js`, profile dependencies/bundles) take effect after a DSH restart. The embedded page, `client.js` and the static shell are served fresh on the next page load.
 
-## Limitations
+## Install
 
-- The right sidebar is **session-scoped** in DSH; a Chat Demo tab opened in one
-  session belongs to that session. Open it again from the launcher in another
-  session.
-- `deepseek-v4-pro` does not support DeepSeek's server-side tools, server-side
-  titles, `latest_reminder`, or image/attachment input. The plugin omits those
-  fields and disables the corresponding controls for that model;
-  `deepseek-flash` supports the complete feature set.
-- The iframe uses chat-demo's own responsive layout; narrow panels (<768 px)
-  switch to its mobile layout.
-- Speech input requires a secure context (localhost is treated as secure by
-  browsers); read-aloud requires a user gesture, per browser policy.
-- The floating launcher hides itself while the right column is expanded so it
-  never covers the embedded page's send button; closing the tab brings it back.
+The package is installed into a profile as a normal bundle (profile `package.json` `dsh.profile.bundles` + dependency). For the local `web` profile it is linked from this directory.
+
+1. Add the package (as `link:` to this directory or as an installed copy) to the profile's `dependencies`.
+2. Add `dsh-chat-demo` to `dsh.profile.bundles`.
+3. Link/install it under the profile's `node_modules` if using a local `link:`.
+4. Restart the DSH Web profile (Host routes are registered at process start). Reopen the new token URL logged by DSH.
+
+## Requirements
+
+- Validated against DSH `0.3.0-rc.1` (Chat mode preset and the `sessionController`/`sessionQuery` services).
+- If those services are absent, `/chat-demo/config` reports `sessionBackend: "local"` and the page stays on legacy IndexedDB behavior.
 
 ## License
 
-This project is released under the [MIT License](LICENSE).
-
-It redistributes the MIT-licensed DeepSeek chat-demo (patched and prebuilt) and
-its bundled front-end dependencies; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and
-[`third_party/chat-demo/LICENSE`](third_party/chat-demo/LICENSE). This
-repository contains **no API keys, tokens, credentials, or personal data**.
+This project is released under the [MIT License](LICENSE). It redistributes the MIT-licensed DeepSeek chat-demo (patched and prebuilt) and its bundled front-end dependencies; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and `third_party/chat-demo/LICENSE`. This repository contains **no API keys, tokens, credentials, or personal data**.
